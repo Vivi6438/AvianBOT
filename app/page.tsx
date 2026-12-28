@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
-import { birdMedia } from "@/data/birds";
+import { birdMedia, type BirdMedia } from "@/data/birds";
 
 type ChatMessage = {
   role: "user" | "assistant";
@@ -149,18 +149,56 @@ const wantsAudio = audio || (!!pending?.audio && followup);
   };
 }
 
+type View = "home" | "birds" | "about";
+
+const featuredBirds = ["bong-chanh", "chao-mao", "bach-thanh-nau"]
+  .map(slug => birdMedia.find(bird => bird.slug === slug))
+  .filter((bird): bird is BirdMedia => !!bird);
+
+const pageSize = 6;
+
+function birdName(bird: BirdMedia) {
+  return bird.names[0].charAt(0).toLocaleUpperCase("vi") + bird.names[0].slice(1);
+}
+
+function BirdCard({ bird, onSelect, disabled }: {
+  bird: BirdMedia;
+  onSelect: (bird: BirdMedia) => void;
+  disabled: boolean;
+}) {
+  return (
+    <button type="button" className="bird-card" onClick={() => onSelect(bird)}
+      disabled={disabled} aria-label={`Tìm hiểu về ${birdName(bird)}, xem ảnh và nghe tiếng chim`}>
+      {bird.image && <img className="bird-photo" src={encodeURI(bird.image)}
+        alt={birdName(bird)} loading="lazy" />}
+      <span className="bird-content">
+        <span className="bird-name">{birdName(bird)}</span>
+        <span className="bird-english">{bird.names[1] || "Khám phá loài chim"}</span>
+      </span>
+    </button>
+  );
+}
+
 export default function Home() {
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [currentBird, setCurrentBird] = useState("");
   const [pendingChoice, setPendingChoice] = useState<PendingChoice | null>(null);
+  const [view, setView] = useState<View>("home");
+  const [birdSearch, setBirdSearch] = useState("");
+  const [birdPage, setBirdPage] = useState(0);
+  const chatRef = useRef<HTMLElement>(null);
+  const chatScrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const sendingRef = useRef(false);
 
   useEffect(() => {
+    if (!messages.length && !loading) return;
     const timeout = setTimeout(() => {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+      const panel = chatScrollRef.current;
+      if (panel) panel.scrollTo({ top: panel.scrollHeight, behavior: "smooth" });
     }, 100);
     return () => clearTimeout(timeout);
   }, [messages, loading]);
@@ -249,92 +287,209 @@ export default function Home() {
     }
   }
 
-  return (
-    <main className="flex h-dvh w-full flex-col overflow-hidden bg-gray-100">
-      <header className="flex h-[64px] shrink-0 items-center gap-3 bg-black px-4 text-white">
-        <img src="/images/avianbot-logo.png" alt="Logo AvianBOT" className="h-10 w-10 object-contain" />
-        <h1 className="text-2xl font-bold">AvianBOT</h1>
-      </header>
+  const query = normalizeText(birdSearch);
+  const filteredBirds = birdMedia.filter(bird => !query || query.split(" ").every(part =>
+    normalizeText(bird.names.join(" ")).includes(part)));
+  const pageCount = Math.max(1, Math.ceil(filteredBirds.length / pageSize));
+  const activePage = Math.min(birdPage, pageCount - 1);
+  const visibleBirds = filteredBirds.slice(activePage * pageSize, (activePage + 1) * pageSize);
 
-      <section className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="shrink-0 px-4 pt-6">
-          <div className="flex flex-col items-center">
-            <img src="/images/avian-robot.png" alt="Robot AvianBOT" className="h-28 w-28 object-contain sm:h-32 sm:w-32" />
-            <h2 className="mt-4 max-w-2xl text-center text-xl font-bold sm:text-2xl">
-              Xin chào! Tôi là Avian – người bạn đồng hành giúp bạn khám phá thế giới chim tại Hồ Sông Đầm.
-            </h2>
-            <div className="mt-8 flex flex-wrap justify-center gap-3">
-              <button onClick={() => sendMessage("Hãy giới thiệu về hệ sinh thái Hồ Sông Đầm.")} disabled={loading}
-                className="rounded-xl border-2 border-black bg-white px-5 py-3 font-semibold text-black shadow-sm hover:bg-gray-50 disabled:opacity-50">
-                <span className="flex items-center gap-2">
-                  <img src="/images/avianbot-logo.png" alt="" className="h-5 w-5 object-contain" />
-                  Khám phá Hồ Sông Đầm
-                </span>
-              </button>
-              <button onClick={() => sendMessage("Hãy giới thiệu về trợ lý AvianBOT.")} disabled={loading}
-                className="rounded-xl border-2 border-black bg-white px-5 py-3 font-semibold text-black shadow-sm hover:bg-gray-50 disabled:opacity-50">
-                <span className="flex items-center gap-2">
-                  <img src="/images/avianbot-logo.png" alt="" className="h-5 w-5 object-contain" />
-                  Giới thiệu trợ lý AvianBOT
-                </span>
-              </button>
+  function focusChat(focusInput = false) {
+    if (window.matchMedia("(max-width: 790px)").matches) {
+      chatRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    if (focusInput) inputRef.current?.focus({ preventScroll: true });
+  }
+
+  function ask(question: string) {
+    if (sendingRef.current) return;
+    focusChat();
+    void sendMessage(question);
+  }
+
+  function selectBird(bird: BirdMedia) {
+    ask(`Hãy giới thiệu về chim ${bird.names[0]} và cho tôi xem hình ảnh, nghe tiếng của loài này.`);
+  }
+
+  function resetChat() {
+    if (sendingRef.current) return;
+    setMessages([]);
+    setMessage("");
+    setCurrentBird("");
+    setPendingChoice(null);
+    if (chatScrollRef.current) chatScrollRef.current.scrollTop = 0;
+    focusChat(true);
+  }
+
+  return (
+    <div className="site">
+      <header className="header">
+        <button className="brand" type="button" onClick={() => setView("home")} aria-label="AvianBOT, trang chủ">
+          <img src="/images/avianbot-logo.png" alt="" />
+          <span><strong>avian<span className="brand-accent">bot.</span></strong><small>HỒ SÔNG ĐẦM</small></span>
+        </button>
+        <nav aria-label="Điều hướng chính" className="navigation">
+          {([{ id: "home", label: "Khám phá" }, { id: "birds", label: "Thư viện chim" }, { id: "about", label: "Về Avian" }] as const).map(item => (
+            <button key={item.id} type="button" className={`nav-item ${view === item.id ? "active" : ""}`}
+              aria-current={view === item.id ? "page" : undefined} onClick={() => setView(item.id)}>
+              {item.label}
+            </button>
+          ))}
+        </nav>
+        <button className="live-link" type="button" onClick={() => focusChat(true)}>Trò chuyện với Avian</button>
+      </header>
+      <main className="workspace">
+        <div className="editorial">
+          {view === "home" && (
+            <section className="view home-view" aria-labelledby="hero-title">
+              <div className="hero">
+                <img className="hero-image" src="/design/wetland.webp"
+                  alt="Ảnh minh họa đầm nước bình yên với cò trắng, lau sậy và ánh bình minh" fetchPriority="high" />
+                <div className="hero-shade"></div>
+                <div className="hero-content">
+                  <span className="eyebrow hero-label">THẾ GIỚI CHIM · HỒ SÔNG ĐẦM</span>
+                  <h1 id="hero-title">Lắng nghe<br />thiên nhiên.</h1>
+                  <p>Mỗi tiếng chim kể một câu chuyện. Cùng Avian khám phá những điều kỳ thú quanh hồ.</p>
+                  <button className="hero-cta" type="button" onClick={() => ask("Hãy giới thiệu về hệ sinh thái Hồ Sông Đầm.")} disabled={loading}>
+                    Khám phá cùng Avian
+                  </button>
+                </div>
+                <span className="image-caption">Ảnh thiên nhiên minh họa</span>
+              </div>
+              <div className="featured-heading">
+                <div><span className="eyebrow section-eyebrow">NHẬN DIỆN THẾ GIỚI CHIM</span>
+                  <h2>Những người bạn có cánh</h2></div>
+                <button className="text-link" type="button" onClick={() => setView("birds")}>Xem thư viện</button>
+              </div>
+              <div className="bird-strip">
+                {featuredBirds.map(bird => <BirdCard key={bird.slug} bird={bird} onSelect={selectBird} disabled={loading} />)}
+              </div>
+            </section>
+          )}
+          {view === "birds" && (
+            <section className="view library-view" aria-labelledby="library-title">
+              <div className="library-top">
+                <span className="eyebrow section-eyebrow">THƯ VIỆN CHIM</span>
+                <h1 id="library-title">Một thế giới đầy sắc màu.</h1>
+                <p>Khám phá {birdMedia.length} loài chim có trong danh mục AvianBOT. Chọn một loài để xem ảnh, nghe tiếng và trò chuyện.</p>
+                <label htmlFor="bird-search" className="search-label">Tìm loài chim</label>
+                <div className="search-box"><span aria-hidden="true">⌕</span>
+                  <input id="bird-search" type="search" value={birdSearch}
+                    onChange={e => { setBirdSearch(e.target.value); setBirdPage(0); }}
+                    placeholder="Tên tiếng Việt, Anh hoặc khoa học…" autoComplete="off" />
+                </div>
+              </div>
+              <div className="library-results" aria-live="polite">
+                <span>{filteredBirds.length} loài chim</span>
+                {filteredBirds.length > 0 && <span>Trang {activePage + 1} / {pageCount}</span>}
+              </div>
+              <div className="library-grid">
+                {visibleBirds.map(bird => <BirdCard key={bird.slug} bird={bird} onSelect={selectBird} disabled={loading} />)}
+                {filteredBirds.length === 0 && <p className="empty">Không tìm thấy loài chim phù hợp. Bạn hãy thử tên khác.</p>}
+              </div>
+              {pageCount > 1 && <div className="pagination">
+                <button type="button" disabled={activePage === 0} onClick={() => setBirdPage(activePage - 1)}>Trang trước</button>
+                <button type="button" disabled={activePage + 1 >= pageCount} onClick={() => setBirdPage(activePage + 1)}>Trang tiếp</button>
+              </div>}
+            </section>
+          )}
+          {view === "about" && (
+            <section className="view about-view" aria-labelledby="about-title">
+              <div className="about-hero">
+                <div className="about-text">
+                  <span className="eyebrow hero-label">NGƯỜI BẠN ĐỒNG HÀNH</span>
+                  <h1 id="about-title">Xin chào,<br />tôi là Avian.</h1>
+                  <p>Tôi là trợ lý giúp bạn khám phá thế giới chim tại Hồ Sông Đầm, từ tên gọi, hình ảnh đến tiếng hót.</p>
+                  <button className="hero-cta" type="button" onClick={() => ask("Hãy giới thiệu về trợ lý AvianBOT.")} disabled={loading}>
+                    Trò chuyện với Avian
+                  </button>
+                </div>
+                <div className="robot-art"><div className="robot-halo"></div>
+                  <img src="/images/avian-robot.png" alt="Linh vật robot của AvianBOT" />
+                </div>
+              </div>
+              <div className="about-bottom">
+                <div className="about-feature"><strong>Quan sát</strong><p>Nhận diện loài chim qua hình ảnh và tên gọi.</p></div>
+                <div className="about-feature"><strong>Lắng nghe</strong><p>Khám phá âm thanh đặc trưng của các loài chim.</p></div>
+                <div className="about-feature"><strong>Tìm hiểu</strong><p>Bắt đầu câu hỏi về chim và hệ sinh thái quanh hồ.</p></div>
+              </div>
+            </section>
+          )}
+        </div>
+        <aside className="chat" id="chat" ref={chatRef} aria-label="Trò chuyện với Avian">
+          <div className="chat-header">
+            <div className="chat-avatar"><img src="/images/avianbot-logo.png" alt="" /></div>
+            <div className="chat-title"><h2>Avian</h2><span>Trợ lý khám phá thiên nhiên</span></div>
+            <button className="reset-chat" type="button" onClick={resetChat} disabled={loading}
+              aria-label="Bắt đầu cuộc trò chuyện mới" title="Bắt đầu cuộc trò chuyện mới"><span aria-hidden="true">↻</span></button>
+          </div>
+          <div className="chat-scroll" ref={chatScrollRef} role="log" aria-label="Nội dung hội thoại" aria-live="polite">
+            {messages.length === 0 && <>
+              <div className="welcome">
+                <div className="welcome-portrait"><img src="/images/avian-robot.png" alt="Avian đang chào bạn" /></div>
+                <h3>Chào bạn!</h3>
+                <p>Tôi là Avian, người bạn đồng hành giúp bạn khám phá thế giới chim tại Hồ Sông Đầm.</p>
+              </div>
+              <div className="starter">
+                <p className="starter-label">Bạn muốn tìm hiểu điều gì?</p>
+                <button className="suggestion" type="button" disabled={loading}
+                  onClick={() => ask("Hãy giới thiệu về hệ sinh thái Hồ Sông Đầm.")}>
+                  <span className="prompt-icon" aria-hidden="true">◎</span>
+                  <span>Khám phá Hồ Sông Đầm<small>Tìm hiểu về hệ sinh thái quanh hồ</small></span>
+                  <span className="prompt-plus" aria-hidden="true">+</span>
+                </button>
+                <button className="suggestion" type="button" disabled={loading}
+                  onClick={() => ask("Hãy giới thiệu về trợ lý AvianBOT.")}>
+                  <span className="prompt-icon robot-icon"><img src="/images/avianbot-logo.png" alt="" /></span>
+                  <span>Giới thiệu trợ lý AvianBOT<small>Làm quen với người bạn mới</small></span>
+                  <span className="prompt-plus" aria-hidden="true">+</span>
+                </button>
+              </div>
+            </>}
+            <div className="messages">
+              {messages.map((msg, index) => {
+                const bird = birdMedia.find(item => item.slug === msg.birdSlug);
+                return (
+                  <div key={index} className={`message ${msg.role}`}>
+                    {msg.role === "assistant" && <img src="/images/avianbot-logo.png" alt="AvianBOT" className="message-avatar" />}
+                    {msg.role === "assistant" ? (
+                      <div className="message-bubble">
+                        <div className="markdown-response"><ReactMarkdown>{msg.text}</ReactMarkdown></div>
+                        {msg.showImage && bird?.image && (
+                          <img src={encodeURI(bird.image)} alt={bird.names[0]} className="message-image" />
+                        )}
+                        {msg.showAudio && bird?.audio && (
+                          <audio key={bird.slug} controls preload="none" aria-label={`Nghe tiếng ${birdName(bird)}`}>
+                            <source src={encodeURI(bird.audio)} />
+                          </audio>
+                        )}
+                      </div>
+                    ) : <div className="message-bubble">{msg.text}</div>}
+                  </div>
+                );
+              })}
+              {loading && <div className="message assistant">
+                <img src="/images/avianbot-logo.png" alt="AvianBOT" className="message-avatar" />
+                <div className="message-bubble thinking"><span className="typing-dot"></span><span className="typing-dot"></span><span className="typing-dot"></span>Avian đang suy nghĩ…</div>
+              </div>}
+              <div ref={messagesEndRef} />
             </div>
           </div>
-        </div>
-
-        <div className="relative mt-6 w-full space-y-4">
-          <div className="w-full space-y-4">
-            {messages.map((msg, index) => {
-              const bird = birdMedia.find(item => item.slug === msg.birdSlug);
-              return (
-                <div key={index} className={msg.role === "user"
-                  ? "ml-auto flex w-1/2 min-w-0 justify-end pr-2"
-                  : "mr-auto flex w-[88%] min-w-0 items-end justify-start gap-2 pr-2 sm:w-1/2"}>
-                  {msg.role === "assistant" && (
-                    <img src="/images/avianbot-logo.png" alt="AvianBOT" className="h-10 w-10 shrink-0 object-contain" />
-                  )}
-                  {msg.role === "assistant" ? (
-                    <div className="w-fit max-w-[90%] rounded-xl bg-white p-4 shadow">
-                      <ReactMarkdown>{msg.text}</ReactMarkdown>
-                      {msg.showImage && bird?.image && (
-                        <img src={encodeURI(bird.image)} alt={bird.names[0]}
-                          className="mx-auto mt-3 h-auto w-[55%] max-w-full rounded-xl object-contain" />
-                      )}
-                      {msg.showAudio && bird?.audio && (
-                        <audio key={bird.slug} controls preload="none" className="mt-3 w-full">
-                          <source src={encodeURI(bird.audio)} />
-                        </audio>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="w-fit max-w-full break-words rounded-xl bg-[#064563] p-4 text-white">{msg.text}</div>
-                  )}
-                </div>
-              );
-            })}
-            {loading && (
-              <div className="flex items-end gap-2">
-                <img src="/images/avianbot-logo.png" alt="AvianBOT" className="h-10 w-10 shrink-0 object-contain" />
-                <div className="w-fit max-w-xl rounded-xl bg-white p-4 shadow">Avian đang suy nghĩ...</div>
-              </div>
-            )}
-            <div ref={messagesEndRef} />
+          <div className="chat-footer">
+            <div className="chat-form">
+              <label className="sr-only" htmlFor="message-input">Câu hỏi cho Avian</label>
+              <input id="message-input" ref={inputRef} value={message} onChange={e => setMessage(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) sendMessage(); }}
+                placeholder="Hỏi Avian về thế giới chim…" autoComplete="off" />
+              <button type="button" className="send-button" onClick={() => sendMessage()} disabled={loading || !message.trim()}>Gửi</button>
+            </div>
           </div>
-        </div>
-      </section>
-
-      <div className="shrink-0 border-t bg-white p-3 sm:p-4">
-        <div className="mx-auto flex w-full max-w-3xl items-center gap-2">
-          <input value={message} onChange={e => setMessage(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) sendMessage();
-            }}
-            placeholder="Nhập tin nhắn..."
-            className="min-w-0 flex-1 rounded-xl border px-4 py-3 text-base outline-none" />
-          <button onClick={() => sendMessage()} disabled={loading}
-            className="shrink-0 rounded-xl bg-[#064563] px-6 py-3 font-semibold text-white disabled:opacity-50">Gửi</button>
-        </div>
-      </div>
-    </main>
+        </aside>
+      </main>
+      <footer className="footer">
+        <span>AvianBOT · Khám phá thiên nhiên qua từng tiếng chim</span>
+        <span>Hồ Sông Đầm</span>
+      </footer>
+    </div>
   );
 }
